@@ -6,6 +6,25 @@ works on Linux, Windows, and macOS (X11, Wayland, native).
 
 ![HermesXSnow scene](art/hero.png)
 
+## ✨ v1.1 — explicit overlay on/off
+
+The old "Overlay all windows" checkbox is gone: the overlay is now an
+**explicit Enable / Disable pair** — an `Enable | Disable` segmented
+control in the page header (and in the settings card anywhere the page has
+no header), two palette commands, and state-reading titlebar/status-bar
+buttons whose tooltip names the action. No more "is this switch on?".
+
+v1.1 also tracks the redesigned Hermes desktop shell:
+
+- 🧭 **Page-header control** — Enable/Disable sits in the page header, where
+  the new shell paints page-owned controls (`WorkspacePageHeaderControl`)
+- 🎛️ **Design primitives** — `Switch` rows and `SegmentedControl`, matching the
+  current Hermes UI (raw checkboxes dropped)
+- ⏱️ **Budgeted render loop** — both canvases run through
+  `createBudgetedLoop`: paints pause while the window is hidden or minimized,
+  park entirely on a static scene, and tear down when the overlay is switched
+  off or the plugin is disabled from the inventory
+
 ## ✨ v1.0 — now with legs
 
 v1.0 is the big one: the reindeer team is fully animated. Every
@@ -96,13 +115,18 @@ Settings persist per plugin via `ctx.storage`.
 | Chonker size | Chonk size 1–10 (only shown in chonker mode, default 4) |
 | Santa sleigh | Show Santa + team |
 | Trees | Show the trees at the bottom |
-| Overlay all windows | Global snow overlay on every chat window |
+| Oops mode | Random plunge + crash into a present pile every 5–15 min |
+| Snow on all windows | **Enable / Disable** the global overlay that snows on every window |
 
 ![Chonker mode at size 7](art/chonker.png)
 
 Tips:
-- Toggle the overlay any time from the titlebar ❄️ button, the status-bar
-  chip, or the command palette.
+- Enable or disable the overlay at any time from the page-header
+  **Enable | Disable** control, the palette (`XSnow: enable …` /
+  `XSnow: disable …`), or the titlebar ❄️ button and status-bar chip.
+- Palette: `XSnow: open Christmas overlay`, `XSnow: enable snow overlay on all
+  windows`, `XSnow: disable snow overlay on all windows`,
+  `XSnow: set Rudolph and presents on fire`.
 
 ## Self-contained, no system changes
 

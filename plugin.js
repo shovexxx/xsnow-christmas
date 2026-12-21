@@ -1,13 +1,13 @@
 /**
- * XSnow Christmas overlay for Hermes desktop.
+ * XSnow Christmas overlay for Hermes desktop — v1.1.0
  * Canvas snow + Santa sleigh flying across the workspace page, plus
  * controls to launch the real xsnow binary (X11, installed via dnf).
  * Save as ~/.hermes/desktop-plugins/xsnow-christmas/plugin.js
  * Reload via Cmd/Ctrl+K -> "Reload desktop plugins"
  */
-import { atom, Button, haptic, host, PALETTE_AREA, ROUTES_AREA, SIDEBAR_NAV_AREA, STATUSBAR_AREAS, TITLEBAR_AREAS, Tip, usePluginI18n, useValue } from '@hermes/plugin-sdk'
+import { atom, Button, createBudgetedLoop, haptic, host, PALETTE_AREA, ROUTES_AREA, SegmentedControl, SIDEBAR_NAV_AREA, STATUSBAR_AREAS, Switch, TITLEBAR_AREAS, Tip, usePluginI18n, useValue, WorkspacePageHeaderControl } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 
 const ID = 'xsnow-christmas'
 
@@ -28,9 +28,13 @@ function savePrefs(next) {
   $prefs.set(next); $overlayOn.set(next.overlay !== false)
   try { _ctx?.storage.set('prefs', JSON.stringify(next)) } catch {}
 }
-function toggleOverlay() {
-  savePrefs({ ...$prefs.get(), overlay: !($prefs.get().overlay !== false) })
+/** Explicit on/off — the overlay is switched, never "toggled into a maybe".
+ *  Everything that flips it (page control, titlebar, statusbar chip, palette)
+ *  calls this, so all four surfaces agree on what "off" means. */
+function setOverlay(on) {
+  savePrefs({ ...$prefs.get(), overlay: !!on })
 }
+function overlayEnabled() { return $prefs.get().overlay !== false }
 
 // ---- canvas scene (xsnow homage, no X11 needed) ---------------------------
 function drawSantaHat(ctx, x, y) {
@@ -154,6 +158,7 @@ function drawPile(ctx, x, baseY, n) {
 }
 function SnowCanvas({ prefs, scene }) {
   const ref = useRef(null)
+  const loopRef = useRef(null)
   const prefsRef = useRef(prefs)
   prefsRef.current = prefs
 
@@ -161,7 +166,7 @@ function SnowCanvas({ prefs, scene }) {
     const canvas = ref.current
     if (!canvas) return
     const ctx2 = canvas.getContext('2d')
-    let raf, W = 0, H = 0, dpr = Math.min(window.devicePixelRatio || 1, 2)
+    let W = 0, H = 0, dpr = Math.min(window.devicePixelRatio || 1, 2)
     let flakes = []
     let santaX = -220, santaY = 90, santaDir = 1, t = 0
     // trees (dx: offset from an edge); oops crash state
@@ -332,11 +337,18 @@ function SnowCanvas({ prefs, scene }) {
         drawFlames(ctx2, flames)
         if (scene) scene.current = { santaX, santaY, santaDir, W, H, lead: T.startX + (T.nR - 1) * T.spacing + T.bodyRx }
       }
-      raf = requestAnimationFrame(frame)
     }
-    raf = requestAnimationFrame(frame)
-    return () => { cancelAnimationFrame(raf); ro.disconnect() }
+    // New-Hermes animation contract: a decorative clock runs through the
+    // budgeted loop (window-hidden pause, idle dormancy, real teardown), never
+    // a bare rAF chain. 60fps keeps the per-frame motion identical to the old
+    // loop — `t++` and the 1.6px/frame glide are frame-counted.
+    const loop = createBudgetedLoop(() => frame(), { fps: 60, idleWhen: () => !prefsRef.current.snow && !prefsRef.current.santa })
+    loopRef.current = loop
+    return () => { loopRef.current = null; loop.dispose(); ro.disconnect() }
   }, [])
+
+  // Prefs can turn the scene back on while the loop is parked (dormant).
+  useEffect(() => { loopRef.current?.wake() }, [prefs.snow, prefs.santa])
 
   return jsx('canvas', {
     ref, style: { position: 'absolute', inset: 0, display: 'block', pointerEvents: 'none' }
@@ -347,6 +359,8 @@ function SnowCanvas({ prefs, scene }) {
 // escapes the titlebar's clipping/transform and covers the chat (workspace) window.
 function Overlay() {
   const on = useValue($overlayOn)
+  const prefs = useValue($prefs)
+  const loopRef = useRef(null)
   useEffect(() => {
     if (!on) return
     const host = document.createElement('div')
@@ -358,7 +372,7 @@ function Overlay() {
     document.body.appendChild(host)
     const g = canvas.getContext('2d')
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    let W = window.innerWidth, H = window.innerHeight, raf, t = 0
+    let W = window.innerWidth, H = window.innerHeight, t = 0
     let flakes = [], santaX = -220, santaY = 90, santaDir = 1, flames = []
     const trees = [{ dx: 52, h: 100 }, { dx: 132, h: 125 }]
     let plunge = false, pile = null, lastFire = 0
@@ -505,13 +519,19 @@ function Overlay() {
         drawSanta(santaX, santaY, santaDir, T)
         drawFlames(g, flames)
       }
-      raf = requestAnimationFrame(frame)
     }
     resize(); seed($prefs.get().snow)
     window.addEventListener('resize', resize)
-    raf = requestAnimationFrame(frame)
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', resize); host.remove() }
+    // Same budgeted loop as the page canvas: parks while the window is hidden
+    // and on a fully static scene, tears down cleanly when the overlay is
+    // switched off or the plugin is disabled from the inventory.
+    const loop = createBudgetedLoop(() => frame(), { fps: 60, idleWhen: () => !$prefs.get().snow && !$prefs.get().santa })
+    loopRef.current = loop
+    return () => { loopRef.current = null; loop.dispose(); window.removeEventListener('resize', resize); host.remove() }
   }, [on])
+
+  // Waking a parked loop is the caller's job — follow the live prefs.
+  useEffect(() => { loopRef.current?.wake() }, [prefs.snow, prefs.santa])
   return null
 }
 
@@ -519,12 +539,13 @@ function TitlebarToggle() {
   const t = usePluginI18n(ID)
   const on = useValue($overlayOn)
   return jsx(Tip, {
-    label: t('toggleTip'),
+    label: on ? t('disableTip') : t('enableTip'),
     children: jsx('button', {
       type: 'button',
+      'aria-label': on ? t('disable') : t('enable'),
       className: 'inline-flex h-full items-center px-1.5 text-[0.8125rem] hover:text-foreground',
       style: { color: on ? 'var(--ui-accent)' : 'var(--ui-text-tertiary)' },
-      onClick: () => { haptic('tap'); toggleOverlay() },
+      onClick: () => { haptic('tap'); setOverlay(!on) },
       children: on ? '❄️' : '☀️'
     })
   })
@@ -534,7 +555,19 @@ function TitlebarToggle() {
 function XsnowPage({ ctx }) {
   const t = usePluginI18n(ID)
   const prefs = useValue($prefs)
+  const overlayOn = useValue($overlayOn)
   const update = (patch) => savePrefs({ ...$prefs.get(), ...patch })
+  // New-Hermes design primitives replace the raw checkboxes: a `Switch` row
+  // per boolean, and an explicit Enable/Disable segmented control for the
+  // all-windows overlay (the old single checkbox read as "maybe").
+  const boolRow = (key, label) => jsxs('div', { className: 'flex items-center gap-2 text-xs', children: [
+    jsx(Switch, { size: 'xs', checked: !!prefs[key], 'aria-label': label, onCheckedChange: v => { haptic('selection'); update({ [key]: v }) } }),
+    jsx('span', {
+      style: { cursor: 'pointer' },
+      onClick: () => { haptic('selection'); update({ [key]: !prefs[key] }) },
+      children: label
+    })
+  ]})
   const scene = useRef({})
   // Clicking the sleigh or the team sets Rudolph + the gift pile on fire.
   const onTap = (e) => {
@@ -578,24 +611,28 @@ function XsnowPage({ ctx }) {
           jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
             t('reindeer'), jsx('input', { type: 'range', min: 1, max: 20, value: prefs.reindeer, onChange: e => update({ reindeer: +e.target.value }) })
           ]}),
-          jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
-            jsx('input', { type: 'checkbox', checked: !!prefs.chonker, onChange: e => update({ chonker: e.target.checked }) }), t('chonker')
-          ]}),
+          boolRow('chonker', t('chonker')),
           prefs.chonker && jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
             t('chonkerSize'), jsx('input', { type: 'range', min: 1, max: 10, value: prefs.chonkerSize, onChange: e => update({ chonkerSize: +e.target.value }) })
           ]}),
-          jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
-            jsx('input', { type: 'checkbox', checked: !!prefs.santa, onChange: e => update({ santa: e.target.checked }) }), t('santa')
-          ]}),
-          jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
-            jsx('input', { type: 'checkbox', checked: !!prefs.tree, onChange: e => update({ tree: e.target.checked }) }), t('tree')
-          ]}),
-          jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
-            jsx('input', { type: 'checkbox', checked: !!prefs.oops, onChange: e => update({ oops: e.target.checked }) }), t('oops')
-          ]}),
-          jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
-            jsx('input', { type: 'checkbox', checked: prefs.overlay !== false, onChange: e => update({ overlay: e.target.checked }) }), t('overlayAll')
-          ]}),
+          boolRow('santa', t('santa')),
+          boolRow('tree', t('tree')),
+          boolRow('oops', t('oops')),
+          // Enable/Disable lives in the page HEADER where the new shell paints
+          // page-owned controls (and falls back to this card, in place, where
+          // no page header exists — a route tile).
+          jsx(WorkspacePageHeaderControl, {
+            id: 'overlay-switch',
+            children: jsxs('div', { className: 'flex items-center gap-2 whitespace-nowrap text-xs', children: [
+              jsx('span', { className: 'whitespace-nowrap', style: { color: 'var(--ui-text-secondary)' }, children: t('overlayAll') }),
+              jsx(SegmentedControl, {
+                value: overlayOn ? 'on' : 'off',
+                sizing: 'content',
+                onChange: id => { haptic('selection'); setOverlay(id === 'on') },
+                options: [{ id: 'on', label: t('enable') }, { id: 'off', label: t('disable') }]
+              })
+            ]})
+          }),
           jsx(Button, {
             size: 'sm', variant: 'outline',
             onClick: () => { haptic('tap'); host.notify({ kind: 'info', message: t('runHint') }) },
@@ -612,13 +649,14 @@ function SnowChip({ ctx }) {
   const t = usePluginI18n(ID)
   const on = useValue($overlayOn)
   return jsx(Tip, {
-    label: t('chipTip'),
+    label: on ? t('disableTip') : t('enableTip'),
     children: jsx('button', {
       type: 'button',
+      'aria-label': on ? t('disable') : t('enable'),
       className: 'inline-flex h-full items-center px-1.5 text-[0.6875rem] hover:text-foreground',
       style: { color: on ? 'var(--ui-accent)' : 'var(--ui-text-tertiary)' },
-      onClick: () => { haptic('tap'); toggleOverlay() },
-      children: on ? '❄️ xsnow' : '☀️ xsnow'
+      onClick: () => { haptic('tap'); setOverlay(!on) },
+      children: on ? '❄️ xsnow' : '☀️ xsnow off'
     })
   })
 }
@@ -632,11 +670,12 @@ export default {
       en: {
         title: '❄️ XSnow Christmas Overlay',
         subtitle: 'Snow + Santa sleigh overlay every chat window (Wayland-safe). Real xsnow binary is installed — run `xsnow` in a terminal for the classic X11 version.',
-        snow: 'Snowfall', speed: 'Speed', reindeer: 'Reindeer', chonker: 'Chonker mode', chonkerSize: 'Chonker size', santa: 'Santa sleigh', tree: 'Trees', oops: 'Oops mode', overlayAll: 'Overlay all windows',
+        snow: 'Snowfall', speed: 'Speed', reindeer: 'Reindeer', chonker: 'Chonker mode', chonkerSize: 'Chonker size', santa: 'Santa sleigh', tree: 'Trees', oops: 'Oops mode', overlayAll: 'Snow on all windows',
+        enable: 'Enable', disable: 'Disable',
         launch: 'Run real xsnow',
         runHint: 'Open a terminal and run: xsnow   (add -above for snow over windows)',
-        chipTip: 'Toggle snow overlay on all windows',
-        toggleTip: 'Toggle snow overlay',
+        enableTip: 'Enable the snow overlay on every window',
+        disableTip: 'Disable the snow overlay',
         nav: 'XSnow'
       }
     })
@@ -670,9 +709,14 @@ export default {
       data: { id: 'xsnow.open', label: 'XSnow: open Christmas overlay', keywords: ['xsnow', 'christmas', 'snow', 'santa'], run: () => host.navigate('/xsnow') }
     })
     ctx.register({
-      id: 'cmd-toggle',
+      id: 'cmd-enable',
       area: PALETTE_AREA,
-      data: { id: 'xsnow.toggle', label: 'XSnow: toggle overlay on all windows', keywords: ['xsnow', 'toggle', 'overlay'], run: () => toggleOverlay() }
+      data: { id: 'xsnow.overlay.enable', label: 'XSnow: enable snow overlay on all windows', keywords: ['xsnow', 'enable', 'on', 'overlay', 'snow'], run: () => setOverlay(true) }
+    })
+    ctx.register({
+      id: 'cmd-disable',
+      area: PALETTE_AREA,
+      data: { id: 'xsnow.overlay.disable', label: 'XSnow: disable snow overlay on all windows', keywords: ['xsnow', 'disable', 'off', 'overlay', 'snow'], run: () => setOverlay(false) }
     })
     ctx.register({
       id: 'cmd-fire',
